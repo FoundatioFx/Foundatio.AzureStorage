@@ -87,6 +87,7 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
             {
                 CorrelationId = options.CorrelationId,
                 Properties = options.Properties,
+                GroupId = options.GroupId,
                 Data = data
             };
             messageBodyBytes = _serializer.SerializeToBytes(envelope);
@@ -103,7 +104,18 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
             visibilityTimeout: options.DeliveryDelay,
             cancellationToken: CancellationToken.None).AnyContext();
 
-        var entry = new QueueEntry<T>(response.Value.MessageId, null, data, this, _timeProvider.GetLocalNow().UtcDateTime, 0);
+        bool persistsMetadata = _options.CompatibilityMode == AzureStorageQueueCompatibilityMode.Default;
+        var entry = new QueueEntry<T>(response.Value.MessageId, persistsMetadata ? options.CorrelationId : null, data, this, _timeProvider.GetLocalNow().UtcDateTime, 0)
+        {
+            GroupId = persistsMetadata ? options.GroupId : null
+        };
+
+        if (persistsMetadata)
+        {
+            foreach (var property in options.Properties)
+                entry.Properties[property.Key] = property.Value;
+        }
+
         await OnEnqueuedAsync(entry).AnyContext();
 
         _logger.LogTrace("Enqueued message {MessageId}", response.Value.MessageId);
@@ -179,6 +191,7 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
 
         T? data;
         string? correlationId = null;
+        string? groupId = null;
         IDictionary<string, string>? properties = null;
         Exception? deserializeException = null;
 
@@ -194,6 +207,7 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
                     {
                         data = envelope.Data;
                         correlationId = envelope.CorrelationId;
+                        groupId = envelope.GroupId;
                         properties = envelope.Properties;
                     }
                     else
@@ -231,7 +245,7 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
             return null;
         }
 
-        var entry = new AzureStorageQueueEntry<T>(message, correlationId, properties, data, this);
+        var entry = new AzureStorageQueueEntry<T>(message, correlationId, properties, data, this) { GroupId = groupId };
 
         if (entry.Attempts > _options.Retries + 1)
         {
@@ -471,27 +485,7 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
     {
         _logger.LogInformation("Exceeded retry limit ({Attempts}/{Retries}), moving message {QueueEntryId} to dead letter", entry.Attempts, _options.Retries, entry.Id);
 
-        BinaryData messageBody;
-        if (entry.Value is null)
-        {
-            messageBody = entry.UnderlyingMessage.Body;
-        }
-        else if (_options.CompatibilityMode == AzureStorageQueueCompatibilityMode.Default)
-        {
-            var envelope = new QueueMessageEnvelope<T>
-            {
-                CorrelationId = entry.CorrelationId,
-                Properties = entry.Properties,
-                Data = entry.Value
-            };
-            messageBody = new BinaryData(_serializer.SerializeToBytes(envelope));
-        }
-        else
-        {
-            messageBody = new BinaryData(_serializer.SerializeToBytes(entry.Value));
-        }
-
-        await _deadletterQueueClient.Value.SendMessageAsync(messageBody).AnyContext();
+        await _deadletterQueueClient.Value.SendMessageAsync(entry.UnderlyingMessage.Body).AnyContext();
         await _queueClient.Value.DeleteMessageAsync(entry.UnderlyingMessage.MessageId, entry.PopReceipt).AnyContext();
     }
 
@@ -519,6 +513,11 @@ internal record QueueMessageEnvelope<T> where T : class
     /// Custom properties/metadata
     /// </summary>
     public IDictionary<string, string>? Properties { get; init; }
+
+    /// <summary>
+    /// Logical group or tenant key the message was enqueued with
+    /// </summary>
+    public string? GroupId { get; init; }
 
     /// <summary>
     /// The actual message payload
