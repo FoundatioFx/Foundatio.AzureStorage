@@ -520,6 +520,60 @@ public class AzureStorageQueueTests : QueueTestBase
         return base.AbandonAsync_WhenRetriesExceeded_MovesToDeadletterAsync();
     }
 
+    [Theory]
+    [InlineData(false, """{"CorrelationId":"correlation","Properties":{"custom":"value"},"GroupId":"tenant","Data":{"Data":"original","Id":7,"UnknownField":"kept"}}""")]
+    [InlineData(false, """{"Data":"original","Id":7,"UnknownField":"kept"}""")]
+    [InlineData(true, """{"Data":"original","Id":7,"UnknownField":"kept"}""")]
+    public async Task AbandonAsync_WhenRetriesExceeded_ForwardsOriginalBodyToPoisonQueueAsync(bool legacy, string originalBody)
+    {
+        // Arrange
+        string? connectionString = Configuration.GetConnectionString("AzureStorageConnectionString");
+        Assert.SkipWhen(String.IsNullOrEmpty(connectionString), "AzureStorageConnectionString not configured");
+
+        string queueName = "foundatio-" + Guid.NewGuid().ToString("N").Substring(10);
+        var clientOptions = new QueueClientOptions { MessageEncoding = legacy ? QueueMessageEncoding.Base64 : QueueMessageEncoding.None };
+        var rawClient = new QueueClient(connectionString, queueName, clientOptions);
+        var rawPoisonClient = new QueueClient(connectionString, $"{queueName}-poison", clientOptions);
+
+#pragma warning disable CS0618 // Exercise the supported legacy wire format.
+        using var queue = new AzureStorageQueue<SimpleWorkItem>(o => o
+            .ConnectionString(connectionString)
+            .Name(queueName)
+            .CompatibilityMode(legacy ? AzureStorageQueueCompatibilityMode.Legacy : AzureStorageQueueCompatibilityMode.Default)
+            .Retries(0)
+            .WorkItemTimeout(TimeSpan.FromSeconds(30))
+            .DequeueInterval(TimeSpan.FromSeconds(1))
+            .MetricsPollingInterval(TimeSpan.Zero)
+            .LoggerFactory(Log));
+#pragma warning restore CS0618
+
+        try
+        {
+            await rawClient.CreateIfNotExistsAsync(cancellationToken: TestCancellationToken);
+            await rawClient.SendMessageAsync(new BinaryData(Encoding.UTF8.GetBytes(originalBody)), cancellationToken: TestCancellationToken);
+
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(entry);
+            Assert.Equal("original", entry.Value.Data);
+            Assert.Equal(originalBody.Contains("GroupId") ? "tenant" : null, entry.GroupId);
+            entry.Value.Data = "changed-by-handler";
+            entry.Properties["added-by-handler"] = "value";
+
+            // Act
+            await entry.AbandonAsync();
+
+            // Assert
+            var poisonMessage = await rawPoisonClient.ReceiveMessageAsync(cancellationToken: TestCancellationToken);
+            Assert.NotNull(poisonMessage.Value);
+            Assert.Equal(originalBody, poisonMessage.Value.Body.ToString());
+            Assert.Null((await rawClient.PeekMessageAsync(TestCancellationToken)).Value);
+        }
+        finally
+        {
+            await queue.DeleteQueueAsync();
+        }
+    }
+
     [Fact]
     public async Task DequeueAsync_WithCorruptMessage_MovesToDeadletterAsync()
     {

@@ -445,28 +445,7 @@ public class AzureStorageQueue<T> : QueueBase<T, AzureStorageQueueOptions<T>> wh
     {
         _logger.LogInformation("Exceeded retry limit ({Attempts}/{Retries}), moving message {QueueEntryId} to dead letter", entry.Attempts, _options.Retries, entry.Id);
 
-        BinaryData messageBody;
-        if (entry.Value is null)
-        {
-            messageBody = entry.UnderlyingMessage.Body;
-        }
-        else if (_options.CompatibilityMode == AzureStorageQueueCompatibilityMode.Default)
-        {
-            var envelope = new QueueMessageEnvelope<T>
-            {
-                CorrelationId = entry.CorrelationId,
-                Properties = entry.Properties,
-                GroupId = entry.GroupId,
-                Data = entry.Value
-            };
-            messageBody = new BinaryData(_serializer.SerializeToBytes(envelope));
-        }
-        else
-        {
-            messageBody = new BinaryData(_serializer.SerializeToBytes(entry.Value));
-        }
-
-        await _deadletterQueueClient.Value.SendMessageAsync(messageBody).AnyContext();
+        await _deadletterQueueClient.Value.SendMessageAsync(entry.UnderlyingMessage.Body).AnyContext();
         await _queueClient.Value.DeleteMessageAsync(entry.UnderlyingMessage.MessageId, entry.PopReceipt).AnyContext();
     }
 
