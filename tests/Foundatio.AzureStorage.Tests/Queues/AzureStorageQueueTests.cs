@@ -616,4 +616,40 @@ public class AzureStorageQueueTests : QueueTestBase
             await new QueueClient(connectionString, poisonQueueName).DeleteIfExistsAsync(TestContext.Current.CancellationToken);
         }
     }
+
+    [Fact]
+    public override Task EnqueueAsync_WithActiveActivity_WritesTraceParentPropertyAsync()
+    {
+        return base.EnqueueAsync_WithActiveActivity_WritesTraceParentPropertyAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithListener_CreatesProducerActivityAsync()
+    {
+        return base.EnqueueAsync_WithListener_CreatesProducerActivityAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
+    {
+        return base.EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync()
+    {
+        return base.EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync();
+    }
+
+    [Fact]
+    public override Task DequeueAsync_WithTraceContext_RoundTripsTraceKeysAsync()
+    {
+        return base.DequeueAsync_WithTraceContext_RoundTripsTraceKeysAsync();
+    }
+
+    [Fact]
+    public override Task AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync()
+    {
+        return base.AbandonAsync_WithTraceContext_RetryKeepsTraceContextAsync();
+    }
 }
