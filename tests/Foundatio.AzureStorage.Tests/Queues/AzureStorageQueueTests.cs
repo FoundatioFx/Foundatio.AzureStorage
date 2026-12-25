@@ -630,9 +630,15 @@ public class AzureStorageQueueTests : QueueTestBase
     }
 
     [Fact]
-    public override Task EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync()
+    public override Task EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync()
     {
-        return base.EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceIdAsync();
+        return base.EnqueueAsync_WithActiveActivity_SetsCorrelationIdToTraceParentAsync();
+    }
+
+    [Fact]
+    public override Task EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync()
+    {
+        return base.EnqueueAsync_WithUniqueId_TagsSingleMessageIdAsync();
     }
 
     [Fact]
