@@ -521,31 +521,26 @@ public class AzureStorageQueueTests : QueueTestBase
     }
 
     [Theory]
-    [InlineData(false, """{"CorrelationId":"correlation","Properties":{"custom":"value"},"GroupId":"tenant","Data":{"Data":"original","Id":7,"UnknownField":"kept"}}""")]
-    [InlineData(false, """{"Data":"original","Id":7,"UnknownField":"kept"}""")]
-    [InlineData(true, """{"Data":"original","Id":7,"UnknownField":"kept"}""")]
-    public async Task AbandonAsync_WhenRetriesExceeded_ForwardsOriginalBodyToPoisonQueueAsync(bool legacy, string originalBody)
+    [InlineData("""{"CorrelationId":"correlation","Properties":{"custom":"value"},"GroupId":"tenant","Data":{"Data":"original","Id":7,"UnknownField":"kept"}}""")]
+    [InlineData("""{"Data":"original","Id":7,"UnknownField":"kept"}""")]
+    public async Task AbandonAsync_WhenRetriesExceeded_ForwardsOriginalBodyToPoisonQueueAsync(string originalBody)
     {
         // Arrange
         string? connectionString = Configuration.GetConnectionString("AzureStorageConnectionString");
         Assert.SkipWhen(String.IsNullOrEmpty(connectionString), "AzureStorageConnectionString not configured");
 
         string queueName = "foundatio-" + Guid.NewGuid().ToString("N").Substring(10);
-        var clientOptions = new QueueClientOptions { MessageEncoding = legacy ? QueueMessageEncoding.Base64 : QueueMessageEncoding.None };
-        var rawClient = new QueueClient(connectionString, queueName, clientOptions);
-        var rawPoisonClient = new QueueClient(connectionString, $"{queueName}-poison", clientOptions);
+        var rawClient = new QueueClient(connectionString, queueName);
+        var rawPoisonClient = new QueueClient(connectionString, $"{queueName}-poison");
 
-#pragma warning disable CS0618 // Exercise the supported legacy wire format.
         using var queue = new AzureStorageQueue<SimpleWorkItem>(o => o
             .ConnectionString(connectionString)
             .Name(queueName)
-            .CompatibilityMode(legacy ? AzureStorageQueueCompatibilityMode.Legacy : AzureStorageQueueCompatibilityMode.Default)
             .Retries(0)
             .WorkItemTimeout(TimeSpan.FromSeconds(30))
             .DequeueInterval(TimeSpan.FromSeconds(1))
             .MetricsPollingInterval(TimeSpan.Zero)
             .LoggerFactory(Log));
-#pragma warning restore CS0618
 
         try
         {

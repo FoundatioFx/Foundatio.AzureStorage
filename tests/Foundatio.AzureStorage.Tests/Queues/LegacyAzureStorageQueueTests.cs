@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
+using Azure.Storage.Queues;
 using Foundatio.Queues;
 using Foundatio.Serializer;
 using Foundatio.Tests.Queue;
@@ -53,6 +55,48 @@ public class LegacyAzureStorageQueueTests : QueueTestBase
         // Don't delete the queue, it's super expensive and will be cleaned up later.
         queue?.Dispose();
         return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task AbandonAsync_WhenRetriesExceeded_ForwardsOriginalBodyToPoisonQueueAsync()
+    {
+        // Arrange
+        const string originalBody = """{"Data":"original","Id":7,"UnknownField":"kept"}""";
+        string? connectionString = Configuration.GetConnectionString("AzureStorageConnectionString");
+        Assert.SkipWhen(String.IsNullOrEmpty(connectionString), "AzureStorageConnectionString not configured");
+
+        var clientOptions = new QueueClientOptions { MessageEncoding = QueueMessageEncoding.Base64 };
+        var rawClient = new QueueClient(connectionString, _queueName, clientOptions);
+        var rawPoisonClient = new QueueClient(connectionString, $"{_queueName}-poison", clientOptions);
+
+        using var queue = GetQueue(retries: 0, workItemTimeout: TimeSpan.FromSeconds(30));
+        Assert.NotNull(queue);
+
+        try
+        {
+            await rawClient.CreateIfNotExistsAsync(cancellationToken: TestCancellationToken);
+            await rawClient.SendMessageAsync(new BinaryData(Encoding.UTF8.GetBytes(originalBody)), cancellationToken: TestCancellationToken);
+
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(entry);
+            Assert.Equal("original", entry.Value.Data);
+            Assert.Null(entry.GroupId);
+            entry.Value.Data = "changed-by-handler";
+            entry.Properties["added-by-handler"] = "value";
+
+            // Act
+            await entry.AbandonAsync();
+
+            // Assert
+            var poisonMessage = await rawPoisonClient.ReceiveMessageAsync(cancellationToken: TestCancellationToken);
+            Assert.NotNull(poisonMessage.Value);
+            Assert.Equal(originalBody, poisonMessage.Value.Body.ToString());
+            Assert.Null((await rawClient.PeekMessageAsync(TestCancellationToken)).Value);
+        }
+        finally
+        {
+            await queue.DeleteQueueAsync();
+        }
     }
 
     [Fact]
