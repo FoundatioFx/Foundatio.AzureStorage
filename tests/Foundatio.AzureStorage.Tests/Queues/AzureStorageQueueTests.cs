@@ -520,6 +520,55 @@ public class AzureStorageQueueTests : QueueTestBase
         return base.AbandonAsync_WhenRetriesExceeded_MovesToDeadletterAsync();
     }
 
+    [Theory]
+    [InlineData("""{"CorrelationId":"correlation","Properties":{"custom":"value"},"GroupId":"tenant","Data":{"Data":"original","Id":7,"UnknownField":"kept"}}""")]
+    [InlineData("""{"Data":"original","Id":7,"UnknownField":"kept"}""")]
+    public async Task AbandonAsync_WhenRetriesExceeded_ForwardsOriginalBodyToPoisonQueueAsync(string originalBody)
+    {
+        // Arrange
+        string? connectionString = Configuration.GetConnectionString("AzureStorageConnectionString");
+        Assert.SkipWhen(String.IsNullOrEmpty(connectionString), "AzureStorageConnectionString not configured");
+
+        string queueName = "foundatio-" + Guid.NewGuid().ToString("N").Substring(10);
+        var rawClient = new QueueClient(connectionString, queueName);
+        var rawPoisonClient = new QueueClient(connectionString, $"{queueName}-poison");
+
+        using var queue = new AzureStorageQueue<SimpleWorkItem>(o => o
+            .ConnectionString(connectionString)
+            .Name(queueName)
+            .Retries(0)
+            .WorkItemTimeout(TimeSpan.FromSeconds(30))
+            .DequeueInterval(TimeSpan.FromSeconds(1))
+            .MetricsPollingInterval(TimeSpan.Zero)
+            .LoggerFactory(Log));
+
+        try
+        {
+            await rawClient.CreateIfNotExistsAsync(cancellationToken: TestCancellationToken);
+            await rawClient.SendMessageAsync(new BinaryData(Encoding.UTF8.GetBytes(originalBody)), cancellationToken: TestCancellationToken);
+
+            var entry = await queue.DequeueAsync(TimeSpan.FromSeconds(5));
+            Assert.NotNull(entry);
+            Assert.Equal("original", entry.Value.Data);
+            Assert.Equal(originalBody.Contains("GroupId") ? "tenant" : null, entry.GroupId);
+            entry.Value.Data = "changed-by-handler";
+            entry.Properties["added-by-handler"] = "value";
+
+            // Act
+            await entry.AbandonAsync();
+
+            // Assert
+            var poisonMessage = await rawPoisonClient.ReceiveMessageAsync(cancellationToken: TestCancellationToken);
+            Assert.NotNull(poisonMessage.Value);
+            Assert.Equal(originalBody, poisonMessage.Value.Body.ToString());
+            Assert.Null((await rawClient.PeekMessageAsync(TestCancellationToken)).Value);
+        }
+        finally
+        {
+            await queue.DeleteQueueAsync();
+        }
+    }
+
     [Fact]
     public async Task DequeueAsync_WithCorruptMessage_MovesToDeadletterAsync()
     {
